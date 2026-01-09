@@ -1,0 +1,131 @@
+version: 0.2
+
+# Buildspec para deploy do backend (atualização de Lambdas)
+# Este arquivo deve estar no repo cdk-cicd-backend-test-aws
+
+env:
+  variables:
+    AWS_DEFAULT_REGION: "us-east-1"
+
+phases:
+  install:
+    runtime-versions:
+      python: 3.11
+    commands:
+      - echo "Instalando dependências necessárias..."
+      - pip install --upgrade pip
+
+  build:
+    commands:
+      - echo "Iniciando deploy das lambdas..."
+      - echo "Diretório atual:" $(pwd)
+      - ls -la
+      - cd backend
+      - echo "Procurando lambdas em lambda_src..."
+      
+      - |
+        # Verificar se a pasta lambda_src existe
+        if [ ! -d "lambda_src" ]; then
+          echo "❌ Pasta lambda_src não encontrada!"
+          echo "Estrutura esperada: lambda_src/nome-da-lambda/"
+          exit 1
+        fi
+        
+        # Processar cada lambda
+        for dir in lambda_src/*; do
+          if [ -d "$dir" ]; then
+            echo "========================================="
+            echo "Processando lambda em: $dir"
+            
+            # Verificar se existe lambda.json
+            if [ ! -f "$dir/lambda.json" ]; then
+              echo "⚠️  Arquivo lambda.json não encontrado em $dir, pulando..."
+              continue
+            fi
+            
+            # Ler o nome da função do JSON
+            FUNCTION_NAME=$(cat "$dir/lambda.json" | grep -o '"function_name"[[:space:]]*:[[:space:]]*"[^"]*"' | sed 's/.*"\([^"]*\)".*/\1/')
+            
+            if [ -z "$FUNCTION_NAME" ]; then
+              echo "❌ Nome da função não encontrado em lambda.json"
+              continue
+            fi
+            
+            echo "Nome da função: $FUNCTION_NAME"
+            
+            # Navegar para a pasta da lambda
+            cd "$dir"
+            
+            # Instalar dependências se existir requirements.txt
+            if [ -f "requirements.txt" ]; then
+              echo "Instalando dependências Python..."
+              pip install -r requirements.txt -t . --upgrade
+            fi
+            
+            # Remover zip antigo se existir
+            rm -f function.zip
+            
+            # Zipar todos os arquivos (exceto arquivos desnecessários)
+            echo "Criando zip..."
+            zip -r function.zip . \
+              -x "*.json" \
+              -x "*.md" \
+              -x "*.pyc" \
+              -x "__pycache__/*" \
+              -x "*.git*" \
+              -x ".env" \
+              -x "venv/*" \
+              -x ".venv/*"
+            
+            # Verificar se o zip foi criado
+            if [ ! -f function.zip ]; then
+              echo "❌ Erro ao criar zip"
+              cd ../..
+              continue
+            fi
+            
+            echo "Tamanho do zip:" $(ls -lh function.zip | awk '{print $5}')
+            
+            echo "Atualizando função Lambda: $FUNCTION_NAME"
+            
+            # Atualizar a função no AWS Lambda
+            aws lambda update-function-code \
+              --function-name "$FUNCTION_NAME" \
+              --zip-file fileb://function.zip \
+              --region $AWS_DEFAULT_REGION \
+              --no-cli-pager
+            
+            if [ $? -eq 0 ]; then
+              echo "✅ Lambda $FUNCTION_NAME atualizada com sucesso!"
+              
+              # Aguardar a função estar pronta (opcional mas recomendado)
+              echo "Aguardando função estar ativa..."
+              aws lambda wait function-updated \
+                --function-name "$FUNCTION_NAME" \
+                --region $AWS_DEFAULT_REGION
+              
+              echo "✅ Função $FUNCTION_NAME está ativa!"
+            else
+              echo "❌ Erro ao atualizar Lambda $FUNCTION_NAME"
+            fi
+            
+            # Limpar zip
+            rm -f function.zip
+            
+            # Voltar para o diretório raiz
+            cd ../..
+            
+            echo "========================================="
+          fi
+        done
+      
+      - echo "✅ Deploy das lambdas concluído!"
+
+  post_build:
+    commands:
+      - echo "Build finalizado em" $(date)
+      - echo "Todas as lambdas foram processadas"
+
+artifacts:
+  files:
+    - '**/*'
